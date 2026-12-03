@@ -1,0 +1,606 @@
+{
+  "name": "Automation Health Watchdog",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8,
+              "triggerAtMinute": 5
+            }
+          ]
+        }
+      },
+      "id": "86fed965-d529-4c8d-812c-baacc82c2a9f",
+      "name": "Every morning 08:05",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-n8n",
+              "name": "n8nApiBase",
+              "type": "string",
+              "value": "https://YOUR-N8N-HOST/api/v1"
+            },
+            {
+              "id": "cfg-make",
+              "name": "makeApiBase",
+              "type": "string",
+              "value": "https://eu2.make.com/api/v2"
+            },
+            {
+              "id": "cfg-team",
+              "name": "makeTeamId",
+              "type": "string",
+              "value": "YOUR_MAKE_TEAM_ID"
+            },
+            {
+              "id": "cfg-label",
+              "name": "makeLabel",
+              "type": "string",
+              "value": "Make (personal, eu2)"
+            },
+            {
+              "id": "cfg-chat",
+              "name": "telegramChatId",
+              "type": "string",
+              "value": "YOUR_TELEGRAM_CHAT_ID"
+            },
+            {
+              "id": "cfg-recent",
+              "name": "recentDays",
+              "type": "number",
+              "value": 45
+            },
+            {
+              "id": "cfg-ignore",
+              "name": "ignoreIds",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "cfg-digest",
+              "name": "digestPath",
+              "type": "string",
+              "value": "projects/automation-watchdog/files/LATEST-DIGEST.md"
+            },
+            {
+              "id": "cfg-routes",
+              "name": "routesJson",
+              "type": "string",
+              "value": "[{\"key\": \"events\", \"label\": \"Live event\", \"match\": \"^Event\", \"folder\": \"projects/events\", \"chat\": \"\"}, {\"key\": \"studio\", \"label\": \"Studio bookings\", \"match\": \"^Studio|^00\\\\.0\\\\d\", \"folder\": \"projects/studio\", \"chat\": \"\", \"makeDefault\": true}, {\"key\": \"learning\", \"label\": \"Learning\", \"match\": \"Learning Vault|Meeting Capture\", \"folder\": \"projects/learning\", \"chat\": \"\"}, {\"key\": \"client\", \"label\": \"Client work\", \"match\": \"^Client\", \"folder\": \"projects/client-work\", \"chat\": \"\"}, {\"key\": \"vps\", \"label\": \"VPS / other\", \"default\": true, \"folder\": \"projects/n8n-self-hosted\", \"chat\": \"\"}]"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2ce512ca-49c4-449e-9dae-6e555993acac",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        96
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "09f488e3-923e-42a5-ac2d-75df2e6a13de",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.n8nApiBase }}/workflows",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "cursor",
+                    "value": "={{ $response.body.nextCursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.nextCursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 20
+            }
+          }
+        }
+      },
+      "id": "b1bce808-ef11-4226-bc2b-7a5146a500e0",
+      "name": "Get n8n Workflows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        512,
+        144
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Watchdog)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.n8nApiBase }}/executions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "error"
+            },
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9e9a5254-e676-41cf-828f-8d1dc34a9e52",
+      "name": "Get Failed Executions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        736,
+        144
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Watchdog)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.makeApiBase }}/scenarios",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "teamId",
+              "value": "={{ $('Config').first().json.makeTeamId }}"
+            },
+            {
+              "name": "pg[limit]",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f9845da6-1918-4e0c-830b-bf536269e03b",
+      "name": "Get Make Scenarios",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        144
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Make API token (Watchdog)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per ACTIVE workflow that has an enabled Schedule Trigger,\n// with the longest gap (hours) we should ever see between two runs.\nconst wfs = $('Get n8n Workflows').all().flatMap(p => p.json.data || []);\nconst out = [];\nfor (const wf of wfs) {\n  if (!wf.active || wf.isArchived) continue;\n  const scheds = (wf.nodes || []).filter(n => n.type === 'n8n-nodes-base.scheduleTrigger' && !n.disabled);\n  if (!scheds.length) continue;\n  let gap = null;\n  for (const n of scheds) {\n    const rules = (n.parameters && n.parameters.rule && n.parameters.rule.interval) || [{}];\n    for (const r of rules) {\n      const f = r.field || 'days';\n      let h = 24;\n      if (f === 'seconds') h = 1 / 60;\n      else if (f === 'minutes') h = (r.minutesInterval || 5) / 60;\n      else if (f === 'hours') h = r.hoursInterval || 1;\n      else if (f === 'days') h = 24 * (r.daysInterval || 1);\n      else if (f === 'weeks') h = 168 * (r.weeksInterval || 1);\n      else if (f === 'months') h = 744 * (r.monthsInterval || 1);\n      else if (f === 'cronExpression') {\n        // Rough: [sec] min hour dom month dow\n        let p = String(r.expression || '').trim().split(/\\s+/);\n        if (p.length === 6) p = p.slice(1);\n        if (p[3] && p[3] !== '*') h = 8784;\n        else if (p[2] && p[2] !== '*') h = 744;\n        else if (p[4] && p[4] !== '*') h = 168;\n        else if (p[1] && p[1].includes('/')) h = Number(p[1].split('/')[1]) || 1;\n        else if (p[1] === '*') h = 1;\n        else h = 24;\n      }\n      gap = gap === null ? h : Math.min(gap, h);\n    }\n  }\n  out.push({ json: { id: wf.id, name: wf.name, updatedAt: wf.updatedAt, expectedGapHours: gap } });\n}\nreturn out;"
+      },
+      "id": "a1874ac1-cff1-423e-948b-546c93824a08",
+      "name": "Find Scheduled Workflows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        144
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.n8nApiBase }}/executions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "workflowId",
+              "value": "={{ $json.id }}"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cb55d055-cec5-455f-9e69-60e06b5b7a7d",
+      "name": "Get Last Runs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1264,
+        144
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Watchdog)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = Date.now();\nconst H = 3600 * 1000;\nconst cfg = $('Config').first().json;\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst ago = ms => { const h = ms / H; return h < 48 ? Math.round(h) + 'h' : Math.round(h / 24) + 'd'; };\n\n// ---- Routing: which project (and which Claude chat) owns each workflow / scenario ----\nlet routes = [];\ntry { routes = JSON.parse(cfg.routesJson || '[]'); } catch (e) { routes = []; }\nconst fallback = routes.find(r => r.default) || { key: 'vps', label: 'VPS / other', folder: 'projects/n8n-self-hosted', chat: '' };\nconst routeOf = (name, source) => {\n  if (source === 'make') { const m = routes.find(r => r.makeDefault); if (m && !(routes.some(r => !r.default && !r.makeDefault && r.match && new RegExp(r.match, 'i').test(name)))) return m; }\n  return routes.find(r => !r.default && r.match && new RegExp(r.match, 'i').test(name)) || fallback;\n};\nconst ignoreIds = new Set(String(cfg.ignoreIds || '').split(',').map(s => s.trim()).filter(Boolean));\n\n// issues[projectKey] = { route, sections: { title: [lines] } }\nconst issues = {};\nconst flag = (route, title, line) => {\n  const k = route.key;\n  if (!issues[k]) issues[k] = { route, sections: {} };\n  (issues[k].sections[title] = issues[k].sections[title] || []).push(line);\n};\nconst errorsGlobal = [];\nconst skipped = [];\nconst errText = e => String(typeof e === 'string' ? e : ((e && e.message) || JSON.stringify(e))).slice(0, 200);\n\n// ---- n8n workflows ----\nconst wfPages = $('Get n8n Workflows').all();\nconst wfErr = wfPages.find(p => p.json && p.json.error);\nconst wfShapeOk = wfPages.some(p => p.json && Array.isArray(p.json.data));\nconst n8nUnreadable = !!wfErr || !wfShapeOk;\nif (wfErr) errorsGlobal.push('Could not read n8n workflows: ' + errText(wfErr.json.error));\nelse if (!wfShapeOk) errorsGlobal.push('Could not read n8n workflows: unexpected API response (no data list).');\nconst ignored = wf => ignoreIds.has(wf.id) || (wf.tags || []).some(t => String(t.name || '').toLowerCase() === 'watchdog-ignore');\nconst all = n8nUnreadable ? [] : wfPages.flatMap(p => p.json.data || []);\nif (!n8nUnreadable && !all.length) errorsGlobal.push('n8n returned 0 workflows. Check the API key project access.');\nconst wfs = all.filter(w => !w.isArchived && !ignored(w));\nconst byId = {};\nfor (const w of all) byId[w.id] = w;\nconst ignoredIdSet = new Set(all.filter(ignored).map(w => w.id));\n\nconst PASSIVE = ['n8n-nodes-base.manualTrigger', 'n8n-nodes-base.executeWorkflowTrigger', 'n8n-nodes-base.errorTrigger', '@n8n/n8n-nodes-langchain.chatTrigger'];\nconst realTriggers = wf => (wf.nodes || []).filter(n => !n.disabled && !PASSIVE.includes(n.type) && (/Trigger$/i.test(n.type) || n.type === 'n8n-nodes-base.webhook'));\nconst recentDays = cfg.recentDays || 45;\nconst recentMs = recentDays * 24 * H;\n\nconst hasActiveVersionField = !wfs.some(w => w.active) || wfs.some(w => 'activeVersionId' in w);\nif (!hasActiveVersionField) skipped.push('Edits not published — API response has no activeVersionId field');\nfor (const w of wfs) {\n  const r = routeOf(w.name, 'n8n');\n  // 1. Built but OFF, edited recently\n  if (!w.active && realTriggers(w).length && w.updatedAt && now - Date.parse(w.updatedAt) < recentMs)\n    flag(r, '🔴 Built but OFF', w.name + ' — edited ' + ago(now - Date.parse(w.updatedAt)) + ' ago');\n  // 2. Unpublished edits\n  const av = w.activeVersionId && (typeof w.activeVersionId === 'string' ? w.activeVersionId : (w.activeVersionId.versionId || ''));\n  if (hasActiveVersionField && w.active && av && w.versionId && av !== w.versionId) flag(r, '🟡 Edits not published', w.name);\n  // 6. No error workflow\n  if (w.active && !(w.settings && w.settings.errorWorkflow) && !(w.nodes || []).some(n => n.type === 'n8n-nodes-base.errorTrigger'))\n    flag(r, '🙈 No error workflow', w.name);\n  // 7. Timezone override\n  if (w.settings && w.settings.timezone && !['DEFAULT', 'Asia/Manila'].includes(w.settings.timezone))\n    flag(r, '🕗 Timezone not Manila', w.name + ' — ' + w.settings.timezone);\n}\n\n// 3. Schedules that did not fire / last scheduled run failed\n// \"No run on record\" is only evidence when a record COULD exist. It cannot when the workflow\n// does not save successful runs (settings.saveDataSuccessExecution = 'none'), or when its\n// schedule gap is longer than the history the server keeps (observed from the runs we got back).\nconst sched = $('Find Scheduled Workflows').all();\nconst lastRunItems = $('Get Last Runs').all();\nlet oldestSeenMs = 0;\nfor (const it of lastRunItems) for (const e of (it.json.data || [])) { const a = now - Date.parse(e.startedAt); if (a > oldestSeenMs) oldestSeenMs = a; }\nconst historyHours = Math.round(oldestSeenMs / H);\nconst unverifiable = [];\nlastRunItems.forEach((item, i) => {\n  const src = sched[(item.pairedItem && item.pairedItem.item !== undefined) ? item.pairedItem.item : i];\n  if (!src || !src.json.id || ignoredIdSet.has(src.json.id)) return;\n  const s = src.json;\n  const r = routeOf(s.name, 'n8n');\n  if (item.json.error) { flag(r, '⏰ Schedule did not fire', s.name + ' — could not read runs'); return; }\n  const runs = (item.json.data || []).filter(e => e.mode !== 'manual');\n  const allowed = s.expectedGapHours * 1.5 + 1;\n  if (!runs.length) {\n    if (!(s.updatedAt && (now - Date.parse(s.updatedAt)) / H > allowed)) return;\n    const wf = byId[s.id] || {};\n    const st = wf.settings || {};\n    const why = st.saveDataSuccessExecution === 'none' ? 'success runs not saved' : (allowed > historyHours ? 'history kept ~' + historyHours + 'h' : '');\n    if (!why) { flag(r, '⏰ Schedule did not fire', s.name + ' — no scheduled run on record'); return; }\n    const hasErrWf = !!st.errorWorkflow || (wf.nodes || []).some(n => n.type === 'n8n-nodes-base.errorTrigger');\n    if (hasErrWf) unverifiable.push(s.name + ' (' + why + ')');\n    else flag(r, '⚠️ Cannot confirm it runs, and no error workflow', s.name + ' — ' + why);\n    return;\n  }\n  const last = runs[0];\n  const since = (now - Date.parse(last.startedAt)) / H;\n  if (since > allowed) flag(r, '⏰ Schedule did not fire', s.name + ' — last ran ' + ago(since * H) + ' ago (expected every ~' + (s.expectedGapHours >= 1 ? Math.round(s.expectedGapHours) + 'h' : Math.round(s.expectedGapHours * 60) + 'm') + ')');\n  if (last.status === 'error' || last.status === 'crashed') flag(r, '❌ Last scheduled run failed', s.name + ' — ' + last.status);\n});\n\n// 4. Errors in last 24h\nconst failedItem = $('Get Failed Executions').first();\nif (failedItem.json.error) {\n  errorsGlobal.push('Could not read n8n executions: ' + errText(failedItem.json.error));\n} else if (!Array.isArray(failedItem.json.data)) {\n  skipped.push('n8n errors, last 24h — unexpected executions response');\n} else {\n  const byWf = {};\n  for (const e of failedItem.json.data) {\n    if (!e.startedAt || now - Date.parse(e.startedAt) > 24 * H || ignoredIdSet.has(e.workflowId)) continue;\n    byWf[e.workflowId] = (byWf[e.workflowId] || 0) + 1;\n  }\n  for (const [id, n] of Object.entries(byWf).sort((a, b) => b[1] - a[1])) {\n    const name = byId[id] ? byId[id].name : id;\n    flag(routeOf(name, 'n8n'), '💥 Errors, last 24h', name + ' — ' + n + 'x');\n  }\n}\n\n// 5. Hardcoded secrets (values are NEVER printed)\nconst PATTERNS = [\n  ['Slack token', /xox[abprs]-[A-Za-z0-9-]{10,}/],\n  ['OpenAI/Anthropic key', /(?<![A-Za-z0-9_-])sk-(ant-)?[A-Za-z0-9_-]{20,}/],\n  ['GitHub token', /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/],\n  ['JWT', /eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}/],\n  ['Bearer token', /Bearer\\s+[A-Za-z0-9._-]{24,}/],\n  ['Telegram bot token', /\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b/],\n  ['api_key in URL', /[?&](api_?key|token|access_token)=[A-Za-z0-9._-]{16,}/i]\n];\nfor (const w of wfs) {\n  const hits = [];\n  for (const n of w.nodes || []) {\n    const blob = JSON.stringify(n.parameters || {});\n    for (const [label, re] of PATTERNS) if (re.test(blob)) hits.push(n.name + ' (' + label + ')');\n  }\n  if (hits.length) flag(routeOf(w.name, 'n8n'), '🔑 Possible hardcoded secret', w.name + ': ' + hits.slice(0, 4).join(', ') + (hits.length > 4 ? ' +' + (hits.length - 4) : ''));\n}\n\n// 8. Make\nconst makeItem = $('Get Make Scenarios').first();\nconst mk = cfg.makeLabel || 'Make';\nif (makeItem.json.error) {\n  errorsGlobal.push(mk + ': could not read scenarios: ' + errText(makeItem.json.error));\n} else if (!Array.isArray(makeItem.json.scenarios)) {\n  errorsGlobal.push(mk + ': could not read scenarios: unexpected API response (no scenarios list).');\n} else {\n  const sc = makeItem.json.scenarios;\n  // A field missing from every scenario means that check cannot run, not that it passed.\n  const has = key => !sc.length || sc.some(s => key in s);\n  const ok = { inv: has('isinvalid'), dlq: has('dlqCount'), pause: has('isPaused'), edit: has('lastEdit') };\n  if (!ok.inv) skipped.push(mk + ' invalid scenarios — no isinvalid field');\n  if (!ok.dlq) skipped.push(mk + ' incomplete executions — no dlqCount field');\n  if (!ok.pause) skipped.push(mk + ' active but paused — no isPaused field');\n  if (!ok.edit) skipped.push(mk + ' OFF but recently edited — no lastEdit field');\n  for (const s of sc) {\n    const r = routeOf(s.name, 'make');\n    if (ok.inv && s.isinvalid) flag(r, '🔴 ' + mk + ': invalid', s.name + (s.isActive ? ' (ACTIVE)' : ''));\n    if (ok.dlq && (s.dlqCount || 0) > 0) flag(r, '📥 ' + mk + ': stuck incomplete runs', s.name + ' — ' + s.dlqCount);\n    if (ok.pause && s.isActive && s.isPaused) flag(r, '⏸️ ' + mk + ': active but paused', s.name);\n    if (ok.edit && !s.isActive && s.lastEdit && now - Date.parse(s.lastEdit) < recentMs) flag(r, '🔴 ' + mk + ': OFF but edited recently', s.name + ' — edited ' + ago(now - Date.parse(s.lastEdit)) + ' ago');\n  }\n}\n\n// ---- Output ----\nconst date = new Date().toLocaleString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' });\nconst digestPath = cfg.digestPath || 'projects/automation-watchdog/files/LATEST-DIGEST.md';\nconst order = routes.map(r => r.key);\nconst keys = Object.keys(issues).sort((a, b) => order.indexOf(a) - order.indexOf(b));\nconst total = keys.reduce((n, k) => n + Object.values(issues[k].sections).reduce((m, l) => m + l.length, 0), 0);\n\n// Telegram (HTML)\nconst countLine = n8nUnreadable ? 'n8n workflows: could not read' : wfs.length + ' n8n workflows checked (' + wfs.filter(w => w.active).length + ' active)';\nlet tg = '🩺 <b>Automation Health</b> — ' + esc(date) + '\\n' + countLine;\nif (errorsGlobal.length) tg += '\\n\\n⚠️ ' + errorsGlobal.map(esc).join('\\n⚠️ ');\nif (skipped.length) tg += '\\n\\n<b>⚠️ Checks that could not run</b>\\n• ' + skipped.map(esc).join('\\n• ');\nif (!keys.length && !errorsGlobal.length && !skipped.length) tg += '\\n\\n✅ All clear. Nothing silent found.';\nif (unverifiable.length) tg += '\\n\\nℹ️ ' + unverifiable.length + ' schedule(s) can\\'t be verified from run history (they have an error workflow, so failures still alert). List in the repo.';\n// Whole project blocks only, so a cut can never split an HTML tag (Telegram rejects broken HTML).\nconst left = [];\nfor (const k of keys) {\n  const { route, sections } = issues[k];\n  let b = '\\n\\n<b>[' + esc(route.label) + ']</b>';\n  for (const [title, lines] of Object.entries(sections)) {\n    b += '\\n' + esc(title) + ' (' + lines.length + ')';\n    for (const l of lines.slice(0, 5)) b += '\\n• ' + esc(l);\n    if (lines.length > 5) b += '\\n• …+' + (lines.length - 5) + ' more (full list in the repo)';\n  }\n  const starter = '/obsidian-continuity-log watchdog: read section \"' + route.label + '\" in ' + digestPath + ' and fix those items';\n  b += '\\n' + (route.chat ? '👉 <a href=\"' + esc(route.chat) + '\">Open the ' + esc(route.label) + ' chat</a>, then paste:' : '👉 Open your ' + esc(route.label) + ' chat, then paste:');\n  b += '\\n<code>' + esc(starter) + '</code>';\n  if (tg.length + b.length > 3800) left.push(route.label); else tg += b;\n}\nif (left.length) tg += '\\n\\n…not shown (too long for Telegram): ' + esc(left.join(', ')) + '. Full digest in ' + esc(digestPath);\n\n// Repo markdown (overwritten daily)\nlet md = '# Watchdog — latest digest\\n\\n';\nmd += '**Generated:** ' + date + ' (Asia/Manila) by n8n workflow \"Automation Health Watchdog\" `WATCHDOG_WORKFLOW_ID`.\\n\\n';\nmd += '> Overwritten every morning at 08:05. **Do not edit this file.** A chat that fixes an item logs the fix in its own project folder. An item that is fixed simply stops appearing here the next morning.\\n\\n';\nmd += '**Totals:** ' + total + ' item(s) across ' + keys.length + ' project(s). ' + countLine + '.\\n';\nif (errorsGlobal.length) md += '\\n**Watchdog could not read a source:**\\n' + errorsGlobal.map(e => '- ' + e).join('\\n') + '\\n';\nif (skipped.length) md += '\\n**Checks that could not run:**\\n' + skipped.map(e => '- ' + e).join('\\n') + '\\n';\nif (!keys.length && !errorsGlobal.length && !skipped.length) md += '\\n✅ All clear.\\n';\nif (unverifiable.length) md += '\\n**ℹ️ Can\\'t verify from run history (info only — each has an error workflow, so a failure still alerts):**\\n' + unverifiable.map(l => '- ' + l).join('\\n') + '\\n';\nfor (const k of keys) {\n  const { route, sections } = issues[k];\n  md += '\\n## ' + route.label + '\\n';\n  md += 'Owner folder: `' + (route.folder || '-') + '`' + (route.chat ? ' · Chat: ' + route.chat : '') + '\\n';\n  for (const [title, lines] of Object.entries(sections)) {\n    md += '\\n**' + title + '** (' + lines.length + ')\\n' + lines.map(l => '- ' + l).join('\\n') + '\\n';\n  }\n}\nmd += '\\n---\\nHow to use: open the owner chat and paste `/obsidian-continuity-log watchdog: read section \"<Project>\" in ' + digestPath + ' and fix those items`. To silence an item that is intentional, add its workflow id to `ignoreIds` in the watchdog Config node (or tag it `watchdog-ignore`).\\n';\n\nreturn [{ json: { message: tg, markdown: md, digestPath, issueCount: total } }];\n"
+      },
+      "id": "09d6aba6-8fc5-4882-a853-8a200743ed8f",
+      "name": "Build Health Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Config').first().json.telegramChatId }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "ffe402fc-451c-4de3-a35d-c087827343b4",
+      "name": "Send to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        336
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram alerts bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Automation Health Watchdog\nDaily 08:05 Manila. Reads the n8n and Make APIs and writes the full digest to YOUR_NOTES_REPO `projects/automation-watchdog/files/LATEST-DIGEST.md` (its only write).\n\n**Who reads it:** the Ops Agent (`OPS_AGENT_WORKFLOW_ID`) at 08:25 parses that file line by line and sends Sel the one Morning check message. **Do not change the markdown format** without updating the Ops Agent.\n\n**Telegram:** only when the checker itself fails (a source it could not read, a check that could not run).\n\n**Config:** `routesJson` maps workflow names to a project. `ignoreIds` = workflow ids to skip (or tag a workflow **watchdog-ignore**).",
+        "color": 4
+      },
+      "id": "3b5762e0-3b62-4bf0-8c78-2ae69fe04a7c",
+      "name": "Sticky Note 1200e57d",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -64,
+        -496
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "edit",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_GITHUB_USER"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_NOTES_REPO"
+        },
+        "filePath": "={{ $('Augment Digest').first().json.digestPath }}",
+        "fileContent": "={{ $('Augment Digest').first().json.markdown }}",
+        "commitMessage": "=Watchdog digest {{ $now.setZone('Asia/Manila').toFormat('yyyy-MM-dd') }}"
+      },
+      "id": "c2253f18-0cdf-4fcb-bd3a-62f873a1df75",
+      "name": "Write Digest to Repo",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        144
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "executeOnce": true,
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "Job Hunt Listings",
+          "mode": "id",
+          "value": "YOUR_DATA_TABLE_ID"
+        },
+        "limit": 1,
+        "orderBy": true
+      },
+      "id": "fb211352-a9ce-4c71-83e6-b0cc7bd5ff20",
+      "name": "Newest Job Listing",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        512,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "cachedResultName": "Client Acquisition Pipeline",
+          "mode": "id",
+          "value": "YOUR_DATA_TABLE_ID"
+        },
+        "limit": 1,
+        "orderBy": true
+      },
+      "id": "ffdb5a72-fb20-49c9-95dc-90386fb3fca7",
+      "name": "Newest Pipeline Row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        736,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const H = 3600 * 1000;\nconst now = Date.now();\nconst base = $('Build Health Report').first().json;\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst STALE_DAYS = 3;\nconst checks = [\n  { label: 'Job feeds — Job Hunt Listings', node: 'Newest Job Listing' },\n  { label: 'Acquisition leads — Client Acquisition Pipeline', node: 'Newest Pipeline Row' }\n];\nconst stale = [];\nfor (const c of checks) {\n  let rows = [];\n  try { rows = $(c.node).all().map(i => i.json).filter(x => x && !x.error); } catch (e) { continue; }\n  if (!rows.length) { stale.push(c.label + ' — no rows found'); continue; }\n  const ts = Date.parse(rows[0].createdAt || rows[0].date || rows[0].posted || '');\n  if (!ts) continue;\n  const days = (now - ts) / (24 * H);\n  if (days > STALE_DAYS) stale.push(c.label + ' — newest row is ' + Math.round(days) + 'd old (expected within ' + STALE_DAYS + 'd)');\n}\n// Repo markdown: UNCHANGED format (the Ops Agent parses it line by line). Stale block goes after the '---' footer, as before.\nlet markdown = base.markdown;\nif (stale.length) {\n  markdown = markdown.replace('✅ All clear.', '⚠️ Stale data sources found (below).');\n  markdown = markdown + '\\n## ⏳ Stale data sources\\n' + stale.map(s => '- ' + s).join('\\n') + '\\n';\n}\n// Telegram (v4, 2026-12-01): the Watchdog no longer sends the morning list. The Ops Agent's 08:25 \"Morning check\" is the one message.\n// The Watchdog only messages when the checker itself is in trouble (a source it could not read, a check that could not run,\n// or its own report could not be parsed). alert=false -> the Filter node stops Telegram; the repo write always runs.\nconst md = base.markdown;\nconst listAfter = (title) => {\n  const i = md.indexOf(title); if (i === -1) return [];\n  const out = [];\n  for (const l of md.slice(i + title.length).split('\\n').slice(1)) { if (!l.startsWith('- ')) break; out.push(l.slice(2)); }\n  return out;\n};\nconst gen = (md.match(/^\\*\\*Generated:\\*\\* (.+?) \\(Asia\\/Manila\\)/m) || [])[1];\nconst tot = md.match(/^\\*\\*Totals:\\*\\* (\\d+) item\\(s\\) across (\\d+) project\\(s\\)\\. (.+?)\\.\\s*$/m);\nconst readErr = listAfter('**Watchdog could not read a source:**');\nconst skipped = listAfter('**Checks that could not run:**');\nconst parsed = !!(gen && tot);\nconst alert = !parsed || readErr.length > 0 || skipped.length > 0;\nlet message = '';\nif (alert) {\n  message = '⚠️ <b>Watchdog</b> could not fully check' + (gen ? ' · ' + esc(gen) : '');\n  if (readErr.length) message += '\\n\\n<b>Could not read</b>\\n• ' + readErr.map(esc).join('\\n• ');\n  if (skipped.length) message += '\\n\\n<b>Checks that could not run</b>\\n• ' + skipped.map(esc).join('\\n• ');\n  if (!parsed) message += '\\n\\nIts own report could not be read back, so the 08:25 Morning check may be wrong.';\n  else message += '\\n\\nThe 08:25 Morning check will be incomplete until this is fixed.';\n  message = message.slice(0, 3900);\n}\nreturn [{ json: { alert: alert, message: message, markdown: markdown, digestPath: base.digestPath, issueCount: (base.issueCount || 0) + stale.length } }];\n"
+      },
+      "id": "985d005e-d7d7-4536-aa5a-0c7080937123",
+      "name": "Augment Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        144
+      ]
+    },
+    {
+      "id": "c7b8078d-29b9-4f51-b913-72354d46d645",
+      "name": "Only if checker failed",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        336
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "alert1",
+              "leftValue": "={{ $json.alert }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every morning 08:05": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get n8n Workflows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Newest Job Listing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get n8n Workflows": {
+      "main": [
+        [
+          {
+            "node": "Get Failed Executions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Failed Executions": {
+      "main": [
+        [
+          {
+            "node": "Get Make Scenarios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Make Scenarios": {
+      "main": [
+        [
+          {
+            "node": "Find Scheduled Workflows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Scheduled Workflows": {
+      "main": [
+        [
+          {
+            "node": "Get Last Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Last Runs": {
+      "main": [
+        [
+          {
+            "node": "Build Health Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Newest Job Listing": {
+      "main": [
+        [
+          {
+            "node": "Newest Pipeline Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Health Report": {
+      "main": [
+        [
+          {
+            "node": "Augment Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Augment Digest": {
+      "main": [
+        [
+          {
+            "node": "Write Digest to Repo",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Only if checker failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only if checker failed": {
+      "main": [
+        [
+          {
+            "node": "Send to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

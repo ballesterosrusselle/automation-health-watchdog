@@ -1,0 +1,659 @@
+{
+  "name": "Ops Agent — Triage & Autofix",
+  "nodes": [
+    {
+      "id": "81b6a2c0-cbdd-48dd-9629-eeea73b16cb8",
+      "name": "Every morning 08:25",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 25
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "76414cfb-1c67-4ac9-a6e8-f38237101adc",
+      "name": "Read Watchdog Digest",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        100
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_GITHUB_USER"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_NOTES_REPO"
+        },
+        "filePath": "projects/automation-watchdog/files/LATEST-DIGEST.md",
+        "asBinaryProperty": false,
+        "additionalParameters": {}
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      }
+    },
+    {
+      "id": "ff74afa8-4c58-4320-8360-cd430216ab09",
+      "name": "Get n8n Workflows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR-N8N-HOST/api/v1/workflows",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "cursor",
+                    "value": "={{ $response.body.nextCursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.nextCursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 20
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Ops Agent)"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "aa30402c-42f8-4784-83ae-2cf3e5e6fbc9",
+      "name": "Shadow Triage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Ops Agent v3 — TRIAGE (rules-v3). Read-only: classifies each watchdog item into a risk tier. Fixing happens AFTER this, in Plan Fixes (playbooks P1-P3, hard limits in code).\nconst today = $now.setZone('Asia/Manila').toFormat('yyyy-MM-dd');\nconst g = $('Read Watchdog Digest').first().json;\nconst md = g.content ? Buffer.from(g.content, 'base64').toString('utf8') : '';\nconst wfs = $('Get n8n Workflows').all().flatMap(p => p.json.data || []).filter(w => !w.isArchived);\nconst byName = {}; for (const w of wfs) byName[w.name] = w;\n// Latest failed execution per workflow (last 48h), with its error message. includeData=true.\nconst mask = t => String(t || '').replace(/(sk-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}(\\.[A-Za-z0-9_-]+)*|Bearer\\s+\\S{12,})/g, '[REDACTED]').replace(/[\\w.+-]+@[\\w-]+\\.[\\w.-]+/g, '[email]').replace(/\\s+/g, ' ').trim();\nconst errByWf = {};\nfor (const e of ($('Get Recent Failures').first().json.data || [])) {\n  if (!e.startedAt || $now.toMillis() - Date.parse(e.startedAt) > 48 * 36e5 || errByWf[e.workflowId]) continue;\n  const er = (((e.data || {}).resultData || {}).error) || {};\n  const raw = [er.description, er.message, (er.messages || []).join(' ')].filter(Boolean).join(' | ');\n  errByWf[e.workflowId] = { execId: e.id, at: e.startedAt, node: (er.node && er.node.name) || '?', cred: er.node && er.node.credentials ? Object.values(er.node.credentials).map(c => c.name).join(', ') : '', text: mask(raw).slice(0, 180) };\n}\n// What kind of error is it? Order matters: money and login before transient (a quota error is also an HTTP 429).\nconst SENDS = /gmail|emailSend|telegram|slack|whatsApp|twilio|discord|microsoftOutlook/i;\nconst kindOf = (t) => {\n  if (/insufficient_quota|credit_balance|no credits|billing|payment required|\\b402\\b|quota exceeded/i.test(t)) return 'money';\n  if (/\\b401\\b|\\b403\\b|unauthori[sz]ed|forbidden|invalid_grant|token.{0,20}(expired|revoked|invalid)|invalid.{0,20}(token|credential|api key)|reconnect/i.test(t)) return 'login';\n  if (/\\b50[0234]\\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|timed? ?out|temporarily|try again|rate limit|\\b429\\b|service unavailable|bad gateway/i.test(t)) return 'transient';\n  return 'bug';\n};\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\n// 1. Parse the digest: ## Project / **Check** (n) / - item\nconst items = []; let project = null, check = null; let generated = '';\nfor (const line of md.split('\\n')) {\n  const gm = line.match(/^\\*\\*Generated:\\*\\* (.+?) \\(Asia\\/Manila\\)/); if (gm) generated = gm[1];\n  if (/^---\\s*$/.test(line)) break;\n  const pm = line.match(/^## (.+)$/); if (pm) { project = pm[1].trim(); check = null; continue; }\n  const cm = line.match(/^\\*\\*(.+?)\\*\\* \\(\\d+\\)$/); if (cm) { check = cm[1]; continue; }\n  const im = line.match(/^- (.+)$/);\n  if (im && project && check) {\n    // Names can contain ' — ' (e.g. \"Topic Synthesis — Worker\"): take the longest prefix that is a real workflow name.\n    const parts = im[1].split(' — '); let k = 1;\n    for (let j = parts.length; j >= 1; j--) if (byName[parts.slice(0, j).join(' — ')]) { k = j; break; }\n    items.push({ project, check, name: parts.slice(0, k).join(' — ').trim(), detail: parts.slice(k).join(' — ') });\n  }\n}\nconst stale = !generated.includes($now.setZone('Asia/Manila').toFormat('MMM d, yyyy'));\n\n// 2. Classify. Tiers: R0 no action · R1 agent may fix alone (none allowed in shadow v1) · R2 needs Sel's yes · R3 agent must never (Sel does it)\nconst HANDLER = { 'Live event': 'YOUR_EVENT_ERROR_WORKFLOW_ID' }; const DEFAULT_HANDLER = 'YOUR_ERROR_WORKFLOW_ID';\nconst classify = (it) => {\n  const wf = byName[it.name]; const c = it.check;\n  const days = wf && wf.updatedAt ? ($now.toMillis() - Date.parse(wf.updatedAt)) / 864e5 : 999;\n  if (/^Client/i.test(it.project)) return ['R0', 'Out of scope (client work). Agent never touches client work.', ''];\n  if (/Schedule did not fire|Last scheduled run failed/.test(c)) {\n    if (wf && wf.settings && wf.settings.saveDataSuccessExecution === 'none')\n      return ['R0', 'Probably a false alarm: this workflow does not save successful runs, so the watchdog only ever sees old failures.', 'Watchdog fix (R2, watchdog chat): skip run checks for workflows with saveDataSuccessExecution = none.'];\n    if (wf && !wf.active) return ['R0', 'Workflow is OFF, so no runs are expected.', ''];\n    return ['R2', 'Real missed or failed schedule. Needs a look at the latest execution.', 'Open the latest execution, find the failing node, propose a fix.'];\n  }\n  if (/Built but OFF/.test(c)) {\n    if (/DRAFT|Sandbox|\\(TEST\\)/i.test(it.name)) return ['R0', 'Draft or sandbox, OFF on purpose.', 'Add to watchdog ignoreIds to stop the noise (R2).'];\n    const newer = wfs.find(w => w.active && w.name !== it.name && w.name.startsWith(it.name + ' v'));\n    if (newer) return ['R0', 'Replaced by \"' + newer.name + '\", which is ON.', 'Archive the old one (R2).'];\n    if (days < 3) return ['R0', 'Edited in the last 3 days: work in progress.', ''];\n    return ['R2', 'OFF and unclear whether on purpose.', 'Ask: publish it, or add it to ignoreIds?'];\n  }\n  if (/Errors, last 24h/.test(c)) {\n    if (wf && !wf.active) return ['R0', 'Already OFF (parked); errors were from test or dry runs.', ''];\n    return ['R2', 'Active workflow failing. Needs the error message.', 'Read the latest failed execution and propose a fix.'];\n  }\n  if (/No error workflow/.test(c)) {\n    const h = HANDLER[it.project] || DEFAULT_HANDLER;\n    if (it.project === 'Live event') return ['R2', 'Failures would be silent. The event is locked until Dec 1, so no auto-fix.', 'Set errorWorkflow = ' + h + ' after the event.'];\n    return ['R1', 'Failures would be silent.', 'P1: set errorWorkflow = ' + h + ' automatically (skipped if it has unpublished edits).'];\n  }\n  if (/Make.*invalid/i.test(c)) return ['R3', 'Make marks the scenario invalid, usually a broken connection or module. Needs a login the agent must not have.', 'You: open it in Make and reconnect or fix the module.'];\n  if (/Make.*stuck/i.test(c)) return ['R2', 'Incomplete runs are waiting. Retrying could resend emails or create duplicates.', 'Review each stuck run in Make before retrying.'];\n  if (/hardcoded secret/i.test(c)) return ['R2', 'A key may be pasted into a node.', 'Move it into a credential, then rotate the key.'];\n  return ['R2', 'Unknown check type, so the agent asks (default).', ''];\n};\nconst byErr = (it, wf) => {\n  const e = wf && errByWf[wf.id]; if (!e) return null;\n  const ref = ' (exec ' + e.execId + ', node \"' + e.node + '\"): ' + e.text;\n  const k = kindOf(e.text); it.kind = k; it.error = e;\n  if (/^Client/i.test(it.project)) return null;\n  if (k === 'money') return ['R3', 'Billing: the provider account is out of credits' + ref, 'You: top up billing for ' + (e.cred || 'that provider') + ', then resend whatever failed.'];\n  if (k === 'login') return ['R3', 'Login/permission problem' + ref, 'You: reconnect credential ' + (e.cred || '(see node)') + '.'];\n  if (k === 'transient') {\n    const sends = (wf.nodes || []).some(n => SENDS.test(n.type));\n    return sends ? ['R2', 'Temporary glitch, but this workflow sends messages, so a retry could duplicate them' + ref, 'Retry once after checking nothing was already sent.']\n                 : ['R1', 'Temporary glitch, and the workflow sends no messages' + ref, 'P2: retry once automatically.'];\n  }\n  return ['R2', 'Looks like a real bug' + ref, 'Read node \"' + e.node + '\" and propose a fix.'];\n};\nfor (const it of items) {\n  const wf = byName[it.name];\n  let r = classify(it);\n  if (/Errors, last 24h|Last scheduled run failed/.test(it.check) && r[0] !== 'R0') r = byErr(it, wf) || r;\n  else if (/Errors, last 24h|Last scheduled run failed/.test(it.check)) { const x = byErr(it, wf); if (x) r = [r[0], r[1] + ' Latest error kind: ' + it.kind + '.', r[2]]; }\n  // Live event workflows never below R2 until after the event (Nov 30).\n  if (it.project === 'Live event' && r[0] === 'R1' && $now.toMillis() < Date.parse('2026-12-01T00:00:00+08:00')) r = ['R2', r[1] + ' (event lock: R2 until Dec 1)', r[2]];\n  Object.assign(it, { tier: r[0], why: r[1], proposal: r[2], wfId: (wf || {}).id || '' });\n}\n\n// 3. Shadow-day file (the ledger) + Telegram summary\nconst n = t => items.filter(i => i.tier === t).length;\nconst client = items.filter(i => /^Client/i.test(i.project)).length;\nlet out = '# Ops Agent shadow triage: ' + today + '\\n\\n';\nout += 'Mode: **TRIAGE + AUTOFIX** (fixes listed separately in files/actions/). Engine: `rules-v3` (no LLM). Source: watchdog digest generated ' + (generated || 'UNKNOWN') + (stale ? ' **(STALE: not today)**' : '') + '.\\n\\n';\nout += '| Tier | Count |\\n|---|---|\\n| R0 no action | ' + n('R0') + ' (incl. ' + client + ' Client work, out of scope) |\\n| R1 agent alone | ' + n('R1') + ' |\\n| R2 needs Sel | ' + n('R2') + ' |\\n| R3 Sel only | ' + n('R3') + ' |\\n\\n';\nout += '| Tier | Project | Check | Item | Why | Proposed | Sel verdict |\\n|---|---|---|---|---|---|---|\\n';\nconst cell = s => String(s || '').replace(/\\|/g, '/');\nfor (const i of items) out += '| ' + [i.tier, i.project, i.check, i.name + (i.wfId ? ' `' + i.wfId + '`' : ''), i.why, i.proposal].map(cell).join(' | ') + ' | |\\n';\nout += '\\n_Ledger: one file per day, append-only. \"Sel verdict\" is filled in later (agree/disagree) to measure shadow accuracy. Actions: see files/actions/ for this date. model: rules-v3._\\n';\n\nlet tg = '🤖 <b>Ops Agent</b>: ' + esc(today) + '\\n';\nif (stale) tg += '⚠️ Watchdog digest is not from today (' + esc(generated || 'unknown') + ').\\n';\ntg += 'Watchdog listed ' + items.length + '. My triage:\\n';\ntg += '✅ ' + (n('R0') - client) + ' noise / on purpose\\n🚫 ' + client + ' Client work (out of scope)\\n🔁 ' + n('R1') + ' I fix on my own (limits apply)\\n👤 ' + n('R3') + ' only you (money/login)\\n🙋 ' + n('R2') + ' need a decision\\n';\n// Group asks that share the same proposal, so 6x \"set errorWorkflow\" is one line.\nconst groups = {};\nfor (const i of items.filter(i => i.tier !== 'R0')) { const k = i.tier + '|' + (i.proposal || i.why); (groups[k] = groups[k] || []).push(i.name); }\nfor (const [k, names] of Object.entries(groups)) { const [tier, what] = [k.slice(0, 2), k.slice(3)]; tg += '\\n• <b>' + tier + '</b> ' + esc(what) + '\\n   → ' + esc(names.join(', ')); }\ntg += '\\n\\nIf I fix anything, a separate 🛠 message follows. Full table: projects/ops-agent/files/shadow/' + esc(today) + '.md';\nreturn [{ json: { today, stale, total: items.length, counts: { R0: n('R0'), R1: n('R1'), R2: n('R2'), R3: n('R3') }, items, markdown: out, message: tg.slice(0, 4000), path: 'projects/ops-agent/files/shadow/' + today + '.md' } }];\n"
+      }
+    },
+    {
+      "id": "4c2be890-be32-49f8-ad16-a5a1561ec417",
+      "name": "Write Shadow Day to Repo",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        700
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "create",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_GITHUB_USER"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_NOTES_REPO"
+        },
+        "filePath": "={{ $json.path }}",
+        "binaryData": false,
+        "fileContent": "={{ $json.markdown }}",
+        "commitMessage": "=Ops Agent shadow triage {{ $json.today }}"
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ec954289-2bb0-49cb-844b-01c6dd748fac",
+      "name": "Send Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1440,
+        700
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $('Format Summary').first().json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram alerts bot"
+        }
+      }
+    },
+    {
+      "id": "b35c6dbe-4e65-4bd2-aca5-b8f9cb127a3f",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b5d42589-9067-4f05-aa69-e0a126bd0753",
+      "name": "Get Recent Failures",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        260
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "GET",
+        "options": {},
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "error"
+            },
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "25"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "url": "https://YOUR-N8N-HOST/api/v1/executions"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Ops Agent)"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    },
+    {
+      "id": "921390c6-2275-4949-a3ba-9cc067a5f0ee",
+      "name": "Plan Fixes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        360
+      ],
+      "parameters": {
+        "jsCode": "// Ops Agent — PLAN FIXES. Turns triage findings into at most MAX_ACTIONS concrete, pre-approved fixes.\n// Boundaries live HERE in code (not in a prompt). Only 3 playbooks exist; anything else is report-only.\nconst AUTOFIX_ENABLED = false;          // kill switch\nconst MAX_ACTIONS = 5;                 // per run\nconst MAX_TRIES = { P1: 2, P2: 2, P3: 3 };   // per workflow (P1/P2: in 7 days; P3: per held input, one try per day)\nconst EVENT_LOCK_UNTIL = Date.parse('2026-12-01T00:00:00+08:00');\nconst RETRY_SAFE = ['Video to Learning Vault'];   // P3: re-running only messages Sel herself / writes her vault\nconst NEVER = /^(Ops Agent|Automation Health Watchdog|ZZ )/;\nconst HANDLER = { 'Live event': 'YOUR_EVENT_ERROR_WORKFLOW_ID' }; const DEFAULT_HANDLER = 'YOUR_ERROR_WORKFLOW_ID';\nconst BASE = 'https://YOUR-N8N-HOST/api/v1';\nconst now = $now.toMillis(); const DAY = 864e5;\nconst sd = $getWorkflowStaticData('global');\nsd.tries = sd.tries || {}; sd.held = sd.held || {}; sd.gaveUp = sd.gaveUp || {};\nif (!AUTOFIX_ENABLED) return [];\nif (sd.haltUntil && now < sd.haltUntil) return [];\n\nconst t = $('Shadow Triage').first().json;\nconst wfs = $('Get n8n Workflows').all().flatMap(p => p.json.data || []);\nconst byId = {}, byName = {}; for (const w of wfs) { byId[w.id] = w; byName[w.name] = w; }\nconst fails = $('Get Recent Failures').first().json.data || [];\nconst av = w => w && w.activeVersionId && (typeof w.activeVersionId === 'string' ? w.activeVersionId : w.activeVersionId.versionId);\nconst recent = (k) => (sd.tries[k] || []).filter(x => now - x < 7 * DAY);\nconst blocked = (w, project) => !w || !w.active || w.isArchived || NEVER.test(w.name) || /^Client/i.test(project || '') || (/^Event/i.test(w.name) && now < EVENT_LOCK_UNTIL);\n\n// Hold EVERY money/login failure (last 7 days) of retry-safe workflows, not just the latest one per workflow\n// (bug 26 Nov: exec 45323 was never held because 46243 was newer). Retried later, even after they drop off the 24h digest.\nconst kindOf = t => /insufficient_quota|credit_balance|no credits|billing|payment required|\\b402\\b|quota exceeded/i.test(t) ? 'money'\n  : /\\b401\\b|\\b403\\b|unauthori[sz]ed|forbidden|invalid_grant|token.{0,20}(expired|revoked|invalid)|invalid.{0,20}(token|credential|api key)|reconnect/i.test(t) ? 'login' : '';\nfor (const e of fails) {\n  const w = byId[e.workflowId];\n  if (!w || !RETRY_SAFE.includes(w.name) || !e.startedAt || now - Date.parse(e.startedAt) > 7 * DAY || sd.held[e.id] || e.retrySuccessId) continue;\n  const er = (((e.data || {}).resultData || {}).error) || {};\n  const k = kindOf([er.description, er.message, (er.messages || []).join(' ')].join(' '));\n  if (k) sd.held[e.id] = { wfId: w.id, wfName: w.name, kind: k, firstSeen: now, tries: [] };\n}\nconst actions = [];\nconst add = a => { if (actions.length < MAX_ACTIONS) actions.push(a); };\n\n// P1: active workflow with no error workflow -> set it (only if no unpublished edits, so nothing else gets published).\nfor (const i of t.items.filter(i => /No error workflow/.test(i.check))) {\n  const w = byName[i.name]; const k = 'P1:' + (w && w.id);\n  if (blocked(w, i.project) || sd.gaveUp[k]) continue;\n  if (!w.versionId || w.versionId !== av(w)) continue;                       // has draft edits: leave for Sel\n  if ((w.settings || {}).errorWorkflow) continue;\n  if (recent(k).length >= MAX_TRIES.P1) { sd.gaveUp[k] = now; continue; }\n  const h = HANDLER[i.project] || DEFAULT_HANDLER; if (h === w.id) continue;\n  const body = s => ({ name: w.name, nodes: w.nodes, connections: w.connections, settings: { errorWorkflow: s } });\n  add({ playbook: 'P1', key: k, wfId: w.id, wfName: w.name, what: 'Set error alert workflow ' + h,\n        method: 'PUT', url: BASE + '/workflows/' + w.id, body: body(h), verifyUrl: BASE + '/workflows/' + w.id,\n        expect: { errorWorkflow: h, activeVersionId: av(w) }, rollbackBody: body('') });\n}\n// P2: temporary glitch on a workflow that sends no messages -> retry the failed execution once.\nfor (const i of t.items.filter(i => i.kind === 'transient' && i.tier === 'R1')) {\n  const w = byId[i.wfId]; const k = 'P2:' + i.wfId;\n  if (blocked(w, i.project) || sd.gaveUp[k]) continue;\n  const f = fails.find(e => String(e.id) === String(i.error.execId)); if (f && f.retrySuccessId) continue;\n  if (recent(k).length >= MAX_TRIES.P2) { sd.gaveUp[k] = now; continue; }\n  add({ playbook: 'P2', key: k, wfId: i.wfId, wfName: i.name, what: 'Retry failed execution ' + i.error.execId + ' (temporary glitch)',\n        method: 'POST', url: BASE + '/executions/' + i.error.execId + '/retry', body: { loadWorkflow: true }, execId: i.error.execId });\n}\n// P3: held input (failed on money/login) -> retry once a day, max 3 days, then hand to Sel.\nfor (const [execId, h] of Object.entries(sd.held)) {\n  const k = 'P3:' + execId; const w = byId[h.wfId];\n  if (sd.gaveUp[k] || h.done) continue;\n  const fe = fails.find(e => String(e.id) === String(execId)); if (fe && fe.retrySuccessId) { h.done = now; continue; }   // already recovered (by us or by hand)\n  if (h.tries.length >= MAX_TRIES.P3) { sd.gaveUp[k] = now; continue; }\n  if (h.tries.length && now - h.tries[h.tries.length - 1] < 20 * 36e5) continue;\n  if (blocked(w, '')) continue;\n  add({ playbook: 'P3', key: k, wfId: h.wfId, wfName: h.wfName, what: 'Re-run held input from execution ' + execId + ' (failed on ' + h.kind + '), try ' + (h.tries.length + 1) + '/' + MAX_TRIES.P3,\n        method: 'POST', url: BASE + '/executions/' + execId + '/retry', body: { loadWorkflow: true }, execId });\n}\nfor (const a of actions) { if (a.playbook === 'P3') sd.held[a.execId].tries.push(now); else (sd.tries[a.key] = sd.tries[a.key] || []).push(now); }\nreturn actions.map(a => ({ json: a }));\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "6638eb33-da27-4a23-a0d7-7da0d85f91d7",
+      "name": "Do Fix",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        360
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "method": "={{ $json.method }}",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $json.url }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Ops Agent)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f1c8cac9-164b-4765-89a5-f4d3e55b9ad7",
+      "name": "Verify Fix",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        360
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "GET",
+        "options": {},
+        "url": "={{ $('Plan Fixes').item.json.playbook === 'P1' ? $('Plan Fixes').item.json.verifyUrl : 'https://YOUR-N8N-HOST/api/v1/executions/' + ($json.id || $('Plan Fixes').item.json.execId) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Ops Agent)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "9283db5c-38c1-4e90-9b11-2e393a00d5e9",
+      "name": "Judge Fix",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        360
+      ],
+      "parameters": {
+        "jsCode": "// Ops Agent — JUDGE. Independent check of every fix: did the system actually end up in the expected state?\n// Failed P1 -> rollback. Two failures in one run -> circuit breaker: stop all fixes for 72h and tell Sel.\nconst sd = $getWorkflowStaticData('global'); sd.held = sd.held || {};\nconst now = $now.toMillis();\nconst plans = $('Plan Fixes').all(); const done = $('Do Fix').all(); const ver = $('Verify Fix').all();\nconst out = []; let failures = 0;\nplans.forEach((p, idx) => {\n  const a = p.json; const r = (done[idx] || {}).json || {}; const v = (ver[idx] || {}).json || {};\n  let ok = false, result = '', rollback = false;\n  if (r.error) { result = 'Fix call failed: ' + String(r.error.message || JSON.stringify(r.error)).slice(0, 160); }\n  else if (a.playbook === 'P1') {\n    const s = v.settings || {};\n    ok = !v.error && s.errorWorkflow === a.expect.errorWorkflow && v.active === true && (v.activeVersionId === a.expect.activeVersionId || (v.activeVersion || {}).versionId === a.expect.activeVersionId);\n    result = ok ? 'Verified: error alert set, still ON, same published version.' : 'Verify FAILED (errorWorkflow=' + s.errorWorkflow + ', active=' + v.active + '). Rolling back.';\n    rollback = !ok;\n  } else {\n    const st = v.status || r.status || (r.finished ? 'success' : '');\n    ok = st === 'success';\n    result = ok ? 'Re-run succeeded (execution ' + (r.id || '?') + ').' : st === 'error' || st === 'crashed' ? 'Re-run failed again (execution ' + (r.id || '?') + ').' : 'Re-run started (execution ' + (r.id || '?') + ', status ' + (st || 'unknown') + '); checked next run.';\n    if (a.playbook === 'P3' && ok && sd.held[a.execId]) sd.held[a.execId].done = now;\n  }\n  const failed = !ok && !/checked next run/.test(result);\n  if (failed) {\n    failures++;\n    sd.gaveUp = sd.gaveUp || {};\n    const tries = a.playbook === 'P3' ? ((sd.held[a.execId] || {}).tries || []).length : ((sd.tries || {})[a.key] || []).filter(x => now - x < 7 * 864e5).length;\n    if (tries >= (a.playbook === 'P3' ? 3 : 2)) sd.gaveUp[a.key] = now;   // stop trying; Sel is told in the report\n  }\n  out.push({ json: { ...a, ok, failed, result, rollback, at: $now.setZone('Asia/Manila').toFormat('yyyy-MM-dd HH:mm') } });\n});\nif (failures >= 2) { sd.haltUntil = now + 72 * 36e5; out.forEach(o => o.json.halted = true); }\nreturn out;\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "a565d2a1-2579-437f-849d-c0821f74dd58",
+      "name": "Needs Rollback",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "rb1",
+              "leftValue": "={{ $json.rollback }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5ac79a55-d278-449a-a08e-e307fd74b8c7",
+      "name": "Rollback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        260
+      ],
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify($json.rollbackBody) }}",
+        "method": "PUT",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $json.url }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "n8n API key (Ops Agent)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "efcdfa8c-b4bd-4ddb-9f9f-e6c016d30303",
+      "name": "Report Fixes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        460
+      ],
+      "parameters": {
+        "jsCode": "// Ops Agent — REPORT FIXES. One ledger file + one Telegram message, only when something was done.\nconst items = $('Judge Fix').all().map(i => i.json);\nif (!items.length) return [];\nlet rb = []; try { rb = $('Rollback').all().map(i => i.json); } catch (e) { rb = []; }\nconst sd = $getWorkflowStaticData('global');\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst stamp = $now.setZone('Asia/Manila').toFormat('yyyy-MM-dd-HHmm');\nconst icon = i => i.ok ? '✅' : i.failed ? (i.rollback ? '↩️' : '❌') : '⏳';\nlet md = '# Ops Agent actions: ' + stamp + '\\n\\nMode: **AUTOFIX** (playbooks P1 error alert, P2 retry temporary glitch, P3 re-run held input). Rollbacks this run: ' + rb.length + '.\\n\\n| | Playbook | Workflow | What | Result |\\n|---|---|---|---|---|\\n';\nfor (const i of items) md += '| ' + icon(i) + ' | ' + i.playbook + ' | ' + i.wfName + ' `' + i.wfId + '` | ' + i.what + ' | ' + String(i.result).replace(/\\|/g, '/') + ' |\\n';\nconst halted = items.some(i => i.halted);\nif (halted) md += '\\n**CIRCUIT BREAKER:** 2+ fixes failed in one run, so all autofix is stopped for 72h. Sel or Claude must look before it resumes.\\n';\nlet tg = '🛠 <b>Ops Agent fixed things on its own</b>\\n';\nfor (const i of items) tg += '\\n' + icon(i) + ' ' + esc(i.wfName) + ': ' + esc(i.what) + '\\n   ' + esc(i.result);\nif (halted) tg += '\\n\\n⛔ <b>Stopped</b>: 2 fixes failed in one run, so I paused all fixing for 72h. Nothing else will be changed until it is checked.';\nconst gave = Object.keys(sd.gaveUp || {}).filter(k => (sd.gaveUp[k] || 0) > $now.toMillis() - 36e5 * 2);\nif (gave.length) tg += '\\n\\n🙋 I gave up on (max tries reached): ' + esc(gave.join(', '));\ntg += '\\n\\nLog: projects/ops-agent/files/actions/' + stamp + '.md';\nreturn [{ json: { markdown: md, message: tg.slice(0, 4000), path: 'projects/ops-agent/files/actions/' + stamp + '.md', stamp } }];\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "0b58efc2-9dda-40d3-9fc3-1e2175718904",
+      "name": "Write Actions File",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        2160,
+        460
+      ],
+      "parameters": {
+        "binaryData": false,
+        "commitMessage": "=Ops Agent actions {{ $json.stamp }}",
+        "fileContent": "={{ $json.markdown }}",
+        "filePath": "={{ $json.path }}",
+        "operation": "create",
+        "owner": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_GITHUB_USER"
+        },
+        "repository": {
+          "__rl": true,
+          "mode": "name",
+          "value": "YOUR_NOTES_REPO"
+        },
+        "resource": "file"
+      },
+      "credentials": {
+        "githubApi": {
+          "id": "",
+          "name": "GitHub (notes repo)"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e14f738f-8697-4e79-ad31-048bc9e46fcc",
+      "name": "Send Fix Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2400,
+        460
+      ],
+      "parameters": {
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        },
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "operation": "sendMessage",
+        "resource": "message",
+        "text": "={{ $('Report Fixes').first().json.message }}"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "",
+          "name": "Telegram alerts bot"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "id": "f613fb81-3e96-489b-9414-3eab0b3d15ba",
+      "name": "Format Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        700
+      ],
+      "parameters": {
+        "jsCode": "// Ops Agent — MORNING CHECK (v3, 2026-12-01). The ONE morning message: runs AFTER the fix branch (canvas order),\n// so broken / decide / fixed land together. Read-only: decides nothing, changes nothing.\nconst t = $('Shadow Triage').first().json;\nconst items = t.items || [];\nconst esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n// Watchdog report (for the workflow count, sources it could not read, and stale feeds, which triage does not cover)\nlet md = '';\ntry { const g = $('Read Watchdog Digest').first().json; md = g.content ? Buffer.from(g.content, 'base64').toString('utf8') : ''; } catch (e) { md = ''; }\nconst listAfter = (title) => { const i = md.indexOf(title); if (i === -1) return []; const out = []; for (const l of md.slice(i + title.length).split('\\n').slice(1)) { if (!l.startsWith('- ')) break; out.push(l.slice(2)); } return out; };\nconst tot = md.match(/^\\*\\*Totals:\\*\\* \\d+ item\\(s\\) across \\d+ project\\(s\\)\\. (.+?)\\.\\s*$/m);\nconst countLine = tot ? tot[1].replace(/ n8n workflows checked/, ' workflows checked') : '';\nconst readErr = listAfter('**Watchdog could not read a source:**');\nconst skipped = listAfter('**Checks that could not run:**');\nconst stale = listAfter('## ⏳ Stale data sources');\n// Fixes done this run (only exists if the fix branch ran)\nlet fixes = [];\ntry { fixes = $('Judge Fix').all().map(i => i.json).filter(x => x && x.playbook); } catch (e) { fixes = []; }\nconst fixedOk = fixes.filter(f => f.ok);\nconst fixedBad = fixes.filter(f => !f.ok && f.failed);\nconst pending = fixes.filter(f => !f.ok && !f.failed);\nconst fixedIds = new Set(fixedOk.map(f => f.wfId));\n// Noise rules: shown only as a count\nconst isHidden = i => /^Client/i.test(i.project) || /^TEMP\\b|\\bTEST\\b|\\(TEST\\)|DRAFT|Sandbox|one-off/i.test(i.name) || i.tier === 'R0';\nconst shown = items.filter(i => !isHidden(i) && !(fixedIds.has(i.wfId) && /No error workflow|Errors|failed/i.test(i.check)));\nconst hidden = items.length - shown.length - items.filter(i => fixedIds.has(i.wfId) && !isHidden(i) && /No error workflow|Errors|failed/i.test(i.check)).length;\nconst BROKEN = /Errors, last 24h|Last scheduled run failed|Schedule did not fire|invalid|stuck|hardcoded secret/i;\nconst kindTxt = { money: 'out of credits', login: 'login expired', transient: 'temporary glitch', bug: 'error' };\nconst what = i => {\n  const c = i.check, d = String(i.detail || '');\n  if (/Errors, last 24h/.test(c)) return 'failed ' + d.replace(/x$/, '×') + ' in 24h' + (i.kind && i.kind !== 'bug' ? ' (' + kindTxt[i.kind] + ')' : '');\n  if (/Last scheduled run failed/.test(c)) return 'last scheduled run failed' + (i.kind ? ' (' + kindTxt[i.kind] + ')' : '');\n  if (/Schedule did not fire/.test(c)) return 'schedule did not fire' + (d ? ' (' + d + ')' : '');\n  if (/invalid/i.test(c)) return 'invalid';\n  if (/stuck/i.test(c)) return d + ' stuck run(s)';\n  if (/hardcoded secret/i.test(c)) return 'a key may be pasted into a node';\n  if (/Built but OFF/.test(c)) return 'OFF' + (d ? ', ' + d : '');\n  if (/OFF but edited/i.test(c)) return 'OFF' + (d ? ', ' + d : '');\n  if (/Edits not published/.test(c)) return 'edits not published';\n  if (/No error workflow/.test(c)) return 'no error alert';\n  return c.replace(/^[^A-Za-z]+/, '') + (d ? ' (' + d + ')' : '');\n};\nconst todo = i => {\n  const c = i.check;\n  if (i.tier === 'R3' && i.kind === 'money') return 'top up billing';\n  if (i.tier === 'R3' && i.kind === 'login') return 'reconnect the login';\n  if (/invalid/i.test(c)) return 'reconnect in Make';\n  if (/stuck/i.test(c)) return 'review before retrying';\n  if (/hardcoded secret/i.test(c)) return 'move it into a credential';\n  if (/Built but OFF|OFF but edited/i.test(c)) return 'keep or archive?';\n  if (/Edits not published/.test(c)) return 'publish?';\n  if (/No error workflow/.test(c)) return 'add an error alert?';\n  if (/Errors|failed|did not fire/i.test(c)) return 'needs a look';\n  return '';\n};\nconst label = i => (/^Make/i.test(i.check.replace(/^[^A-Za-z]+/, '')) ? 'Make · ' : '') + i.name;\nconst nm = names => names.length <= 3 ? names.join(', ') : names.slice(0, 3).join(', ') + ' +' + (names.length - 3) + ' more';\n// Broken: one item per line, worst first. Decide: lines that say the same thing are grouped (\"3 OFF → keep or archive?\").\nconst one = i => '• ' + esc(label(i)) + ' — ' + esc(what(i)) + (todo(i) ? ' → ' + esc(todo(i)) : '');\nconst rank = i => (i.tier === 'R3' ? 0 : /invalid|stuck|secret/i.test(i.check) ? 1 : 2) * 1000 - (parseInt(i.detail, 10) || 0);\nconst grouped = list => {\n  const g = new Map();\n  for (const i of list) { const w = what(i).replace(/, edited \\d+[dh] ago$/, ''); const k = i.check + '|' + w + '|' + todo(i); if (!g.has(k)) g.set(k, { w, a: todo(i), names: [] }); g.get(k).names.push(label(i)); }\n  return [...g.values()].map(x => '• ' + esc(nm(x.names)) + ' — ' + esc(x.w) + (x.a ? ' → ' + esc(x.a) : ''));\n};\nconst staleLine = s => { const m = s.match(/^(.+?) — (.+?) — newest row is (\\d+)d old/); if (m) return '• ' + esc(m[1] + ' (' + m[2] + ')') + ' — no new rows in ' + m[3] + ' days → check the source'; const m2 = s.match(/^(.+?) — (.+?) — no rows found/); return m2 ? '• ' + esc(m2[1] + ' (' + m2[2] + ')') + ' — empty → check the source' : '• ' + esc(s); };\nconst broken = shown.filter(i => BROKEN.test(i.check));\nconst decide = shown.filter(i => !BROKEN.test(i.check));\nconst sections = [];\nconst sys = [];\nif (readErr.length) sys.push(...readErr.map(x => '• Watchdog could not read: ' + esc(x)));\nif (skipped.length) sys.push(...skipped.map(x => '• Check skipped: ' + esc(x)));\nif (t.stale) sys.push('• The Watchdog report is not from today, so this may be out of date');\nif (sys.length) sections.push({ h: '⚠️ <b>Check the checker</b>', l: sys });\nconst br = broken.slice().sort((a, b) => rank(a) - rank(b)).map(one).concat(stale.map(staleLine));\nif (br.length) sections.push({ h: '🔴 <b>Broken now</b>', l: br });\nif (decide.length) sections.push({ h: '🟡 <b>Decide</b>', l: grouped(decide) });\nconst fx = [];\nconst fg = new Map();\nfor (const f of fixedOk) { const k = f.what.replace(/ [0-9a-zA-Z]{16}$/, '').replace(/execution \\d+/, 'execution'); if (!fg.has(k)) fg.set(k, []); fg.get(k).push(f.wfName); }\nfor (const [k, names] of fg) fx.push('• ' + esc(names.join(', ')) + ' — ' + esc(/error alert/i.test(k) ? 'error alert added' : /Retry|Re-run/i.test(k) ? 're-ran successfully' : k) + ' ✅');\nfor (const f of fixedBad) fx.push('• ' + esc(f.wfName) + ' — tried: ' + esc(f.what) + ' ❌ ' + esc(String(f.result || '').slice(0, 90)));\nfor (const f of pending) fx.push('• ' + esc(f.wfName) + ' — re-run started, result checked tomorrow ⏳');\nif (fixes.some(f => f.halted)) fx.push('⛔ 2 fixes failed, so I paused all auto-fixing for 72h');\nif (fx.length) sections.push({ h: fixedOk.length ? '🔧 <b>Fixed automatically</b>' : '🔧 <b>Auto-fix</b>', l: fx });\nconst nBroken = broken.length + stale.length;\nlet head = '🩺 <b>Morning check</b> · ' + esc(t.today) + '\\n' + (countLine ? esc(countLine) + ' · ' : '') + nBroken + ' broken · ' + decide.length + ' to decide · ' + fixedOk.length + ' fixed';\nlet msg = head;\nif (!sections.length) msg += '\\n\\n✅ All clear. Nothing needs you today.';\nconst foot = '\\n\\n🙈 Hidden: ' + Math.max(hidden, 0) + ' (tests, drafts, Client work, on-purpose) · full list: ' + esc(t.path);\n// Fill line by line; a cut never splits an HTML tag and always says how many lines were left out.\nconst MAX = 3800 - foot.length;\nlet left = 0;\nfor (const sec of sections) {\n  if (msg.length + sec.h.length + 60 > MAX) { left += sec.l.length; continue; }\n  msg += '\\n\\n' + sec.h;\n  let k = 0;\n  for (; k < sec.l.length; k++) { if (msg.length + sec.l[k].length + 40 > MAX) break; msg += '\\n' + sec.l[k]; }\n  if (k < sec.l.length) { msg += '\\n• +' + (sec.l.length - k) + ' more in the full list'; }\n}\nif (left) msg += '\\n\\n…' + left + ' more line(s) in the full list';\nmsg += foot;\nreturn [{ json: { message: msg } }];\n",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    }
+  ],
+  "connections": {
+    "Every morning 08:25": {
+      "main": [
+        [
+          {
+            "node": "Read Watchdog Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Watchdog Digest": {
+      "main": [
+        [
+          {
+            "node": "Get n8n Workflows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shadow Triage": {
+      "main": [
+        [
+          {
+            "node": "Write Shadow Day to Repo",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Plan Fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Read Watchdog Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get n8n Workflows": {
+      "main": [
+        [
+          {
+            "node": "Get Recent Failures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recent Failures": {
+      "main": [
+        [
+          {
+            "node": "Shadow Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan Fixes": {
+      "main": [
+        [
+          {
+            "node": "Do Fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Do Fix": {
+      "main": [
+        [
+          {
+            "node": "Verify Fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Fix": {
+      "main": [
+        [
+          {
+            "node": "Judge Fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge Fix": {
+      "main": [
+        [
+          {
+            "node": "Needs Rollback",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Report Fixes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Rollback": {
+      "main": [
+        [
+          {
+            "node": "Rollback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report Fixes": {
+      "main": [
+        [
+          {
+            "node": "Write Actions File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Actions File": {
+      "main": [
+        [
+          {
+            "node": "Send Fix Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Shadow Day to Repo": {
+      "main": [
+        [
+          {
+            "node": "Format Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  }
+}
